@@ -1,0 +1,8 @@
+.gradle/
+build/
+*/build/
+local.properties
+device_analysis/
+vendor_maven/
+tools/
+*.apk.bak

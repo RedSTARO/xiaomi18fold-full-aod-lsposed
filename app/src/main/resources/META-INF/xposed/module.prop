@@ -1,0 +1,5 @@
+# Modern Xposed module metadata (API 102).
+minApiVersion=102
+targetApiVersion=102
+# Keep the module's scope restricted to the packages in scope.list.
+staticScope=true
