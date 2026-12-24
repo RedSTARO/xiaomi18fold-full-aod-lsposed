@@ -35,6 +35,7 @@ class InnerFullAodModule : XposedModule() {
     private var lastRefreshAt = 0L
     private var pendingLoaders: List<ClassLoader> = emptyList()
     private var pluginHooksInstalled = false
+    private var cachedHint: String? = null
 
     override fun onModuleLoaded(param: XposedModuleInterface.ModuleLoadedParam) {
         Log.i(TAG, "onModuleLoaded api=${getApiVersion()} fw=${getFrameworkName()}")
@@ -42,13 +43,16 @@ class InnerFullAodModule : XposedModule() {
 
     override fun onPackageLoaded(param: XposedModuleInterface.PackageLoadedParam) {
         Log.i(TAG, "onPackageLoaded pkg=${param.packageName} first=${param.isFirstPackage}")
-        if (param.packageName != TARGET_PACKAGE) return
-
-        pendingLoaders = listOfNotNull(param.defaultClassLoader).distinct()
-
-        hookSystemUiGate()
-        pluginHooksInstalled = hookPluginGates(pendingLoaders)
-        hookDozeServiceObserver()
+        when (param.packageName) {
+            TARGET_PACKAGE -> {
+                pendingLoaders = listOfNotNull(param.defaultClassLoader).distinct()
+                hookSystemUiGate()
+                pluginHooksInstalled = hookPluginGates(pendingLoaders)
+                hookDozeServiceObserver()
+            }
+            SETTINGS_PACKAGE -> hookSettingsText()
+            else -> return
+        }
 
         // Context resolution touches ActivityThread/PackageManager which re-enters
         // onPackageLoaded during classloader creation, so defer it to the main looper.
@@ -59,6 +63,38 @@ class InnerFullAodModule : XposedModule() {
         } else {
             Log.w(TAG, "no host context")
         }
+    }
+
+    /**
+     * The AOD settings UI (com.miui.aod) shows the stale wording
+     * "当前息屏样式仅支持在外屏生效" (string/aod_setting_fold_full_aod_summary) which is
+     * resolved from XML at inflation time, so no code reference exists to hook. Intercept
+     * TextView#setText instead and swap that wording for the takeover notice while the
+     * module is enabled.
+     */
+    private fun hookSettingsText() {
+        runCatching {
+            val textView = Class.forName(
+                "android.widget.TextView", false, ClassLoader.getSystemClassLoader()
+            )
+            val setText = textView.getMethod("setText", CharSequence::class.java)
+            hook(setText).intercept { chain ->
+                val arg = runCatching { chain.getArg(0) }.getOrNull()
+                if (enabled && arg is CharSequence && arg.toString() == outerScreenOnlyHint()) {
+                    chain.proceedWith(TAKEOVER_TEXT)
+                } else {
+                    chain.proceed()
+                }
+            }
+            Log.i(TAG, "settings text hook installed")
+        }.onFailure { Log.w(TAG, "settings text hook failed", it) }
+    }
+
+    private fun outerScreenOnlyHint(): String? {
+        cachedHint?.let { return it }
+        val ctx = hostContext() ?: return null
+        cachedHint = runCatching { ctx.getString(RES_FOLD_FULL_AOD_SUMMARY) }.getOrNull()
+        return cachedHint
     }
 
     private fun hookSystemUiGate() {
@@ -199,6 +235,10 @@ class InnerFullAodModule : XposedModule() {
         const val TARGET_PACKAGE = "com.android.systemui"
         const val TARGET_CLASS = "com.android.keyguard.injector.DozeServiceHostInjector"
         const val TARGET_METHOD = "isCurrentScreenFullAodEnabled"
+        const val SETTINGS_PACKAGE = "com.miui.aod"
+        /** com.miui.aod string/aod_setting_fold_full_aod_summary resource id. */
+        const val RES_FOLD_FULL_AOD_SUMMARY = 0x7f120080
+        const val TAKEOVER_TEXT = "设置已被接管，内屏跟随设置"
         const val DOZE_SERVICE_CLASS = "com.android.keyguard.doze.MiuiDozeService"
         const val DOZE_SERVICE_METHOD = "onDreamingStarted"
         const val PLUGIN_UTILS_CLASS = "com.miui.aod.Utils"

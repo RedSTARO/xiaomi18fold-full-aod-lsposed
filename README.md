@@ -46,11 +46,15 @@
   - `com.miui.aod.Utils#isInnerScreenSupportFsAod` 与 `#isCurrentScreenSupportFsAod(Context)`。
   插件类不在 SystemUI 默认 classloader 中：hook `MiuiDozeService#onDreamingStarted()`（无参，
   每次 dream 启动先于 AOD init runnable 触发），从其 `mDozePlugin` 实例取插件 classloader 再装插件 hook。
+- 设置文案接管（scope 增加 `com.miui.aod`）：AOD 设置页的
+  `string/aod_setting_fold_full_aod_summary`（"当前息屏样式仅支持在外屏生效"）由 XML 解析赋值、
+  无代码引用可 hook，故在 `com.miui.aod` 进程 hook `android.widget.TextView#setText(CharSequence)`，
+  开关启用时将该文案替换为"设置已被接管，内屏跟随设置"。
 - 状态传递：SystemUI 内调用 `Settings.*` 会被平台以 attribution（"android"）拒绝，
   故模块自带 `ModuleContentProvider`（无调用方校验）在 UI 与 SystemUI 之间传递开关/注入状态；
   hook 内另带 3s TTL 轮询兜底与广播刷新接收器。
 - 模块元数据：`META-INF/xposed/module.prop`（`minApiVersion=102`、`targetApiVersion=102`、`staticScope=true`）、
-  `java_init.list`、`scope.list`（`com.android.systemui`）；API 依赖 `io.github.libxposed:api` 为 **compileOnly**
+  `java_init.list`、`scope.list`（`com.android.systemui`、`com.miui.aod`）；API 依赖 `io.github.libxposed:api` 为 **compileOnly**
   （LSPosed 2.2.3 要求 API 类不得编译进模块 APK），`io.github.libxposed:service` 打包进 APK。
 - 上下文：`onPackageLoaded` 处于 classloader 创建期，binder 调用的 attribution 异常且
   `createPackageContext` 会重入 `onPackageLoaded`；故上下文解析推迟到主线程 Handler
