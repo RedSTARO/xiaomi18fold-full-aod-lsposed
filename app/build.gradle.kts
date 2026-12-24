@@ -19,6 +19,10 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
+            // Sign release APKs with the debug key so the published artifact is
+            // installable anywhere (LSPosed Manager / adb install) without a
+            // project-specific keystore.
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
