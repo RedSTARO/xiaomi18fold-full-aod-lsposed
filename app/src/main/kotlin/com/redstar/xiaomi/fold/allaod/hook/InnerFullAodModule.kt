@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Handler
+import android.os.SystemClock
 import android.util.Log
 import com.redstar.xiaomi.fold.allaod.ModuleConfig
 import io.github.libxposed.api.XposedModule
@@ -14,20 +15,26 @@ import io.github.libxposed.api.XposedModuleInterface
  * Modern (libxposed API 102) module enabling inner-screen full AOD on foldables whose
  * device feature config ships `inner_screen_support_aod_fullscreen=false`.
  *
- * SystemUI gates full AOD per screen through
- * `DozeServiceHostInjector.isCurrentScreenFullAodEnabled()`:
- *   if (!mFullAodEnable) return false;
- *   if (isFoldLargeScreenAndNotPad(ctx) && !MiuiConfigs.INNER_SCREEN_SUPPORT_FULL_AOD) return false;
- *   return true;
- * Hooking that method and forcing `true` lets the inner screen run full AOD in both
- * "always-on" and "smart display" AOD modes.
+ * Two independent gates read that device feature and both must be bypassed:
+ *
+ * 1. SystemUI: `com.android.keyguard.injector.DozeServiceHostInjector#isCurrentScreenFullAodEnabled()`
+ *    (via `MiuiConfigs.INNER_SCREEN_SUPPORT_FULL_AOD`) gates the keyguard full-AOD pipeline.
+ *
+ * 2. MIUI AOD plugin (loaded in the SystemUI process): `com.miui.aod.Utils#isInnerScreenSupportFsAod()`
+ *    reads the same feature in `<clinit>`, and `Utils#isCurrentScreenSupportFsAod(Context)`
+ *    (`inLargeScreen && !isInnerScreenSupportFsAod -> false`) gates the actual AOD rendering:
+ *    `DozeHost#prepareAodViewAndShow` sets the AOD container transition alpha to 0 on the inner
+ *    screen and the doze machine then drives the panel to OFF instead of DOZE (black screen).
+ *
+ * Hooking all of them to return `true` lets the inner screen run full AOD in both
+ * "always-on" and "smart display" AOD modes, same as the outer screen.
  */
-import android.os.SystemClock
-
 class InnerFullAodModule : XposedModule() {
 
     private var hostContext: Context? = null
     private var lastRefreshAt = 0L
+    private var pendingLoaders: List<ClassLoader> = emptyList()
+    private var pluginHooksInstalled = false
 
     override fun onModuleLoaded(param: XposedModuleInterface.ModuleLoadedParam) {
         Log.i(TAG, "onModuleLoaded api=${getApiVersion()} fw=${getFrameworkName()}")
@@ -37,28 +44,101 @@ class InnerFullAodModule : XposedModule() {
         Log.i(TAG, "onPackageLoaded pkg=${param.packageName} first=${param.isFirstPackage}")
         if (param.packageName != TARGET_PACKAGE) return
 
-        try {
-            val clazz = Class.forName(TARGET_CLASS, false, param.defaultClassLoader)
+        pendingLoaders = listOfNotNull(param.defaultClassLoader).distinct()
+
+        hookSystemUiGate()
+        pluginHooksInstalled = hookPluginGates(pendingLoaders)
+        hookDozeServiceObserver()
+
+        // Context resolution touches ActivityThread/PackageManager which re-enters
+        // onPackageLoaded during classloader creation, so defer it to the main looper.
+        val initial = hostContext()
+        hostContext = initial
+        if (initial != null) {
+            Handler(initial.mainLooper).post { postSetup(hostContext() ?: initial) }
+        } else {
+            Log.w(TAG, "no host context")
+        }
+    }
+
+    private fun hookSystemUiGate() {
+        runCatching {
+            val clazz = Class.forName(TARGET_CLASS, false, pendingLoaders.first())
             val method = clazz.getMethod(TARGET_METHOD)
             Log.i(TAG, "resolved $clazz#$TARGET_METHOD")
-
             hook(method).intercept { chain ->
                 refreshEnabledIfStale()
                 if (enabled) true else chain.proceed()
             }
-            Log.i(TAG, "hook installed enabled=$enabled")
+            Log.i(TAG, "systemui hook installed enabled=$enabled")
+        }.onFailure { Log.e(TAG, "systemui hook failed", it) }
+    }
 
-            // Context resolution touches ActivityThread/PackageManager which re-enters
-            // onPackageLoaded during classloader creation, so defer it to the main looper.
-            val initial = hostContext()
-            hostContext = initial
-            if (initial != null) {
-                Handler(initial.mainLooper).post { postSetup(hostContext() ?: initial) }
-            } else {
-                Log.w(TAG, "no host context")
+    /**
+     * The MIUI AOD plugin (`com.miui.aod.*`) lives in a separate APK loaded by its own
+     * classloader, invisible from the SystemUI default classloader. Try the candidate
+     * loaders first; the reliable loader is discovered from the live plugin instance
+     * (`MiuiDozeService.mDozePlugin`) on the first dream start, see hookDozeServiceObserver.
+     */
+    private fun hookPluginGates(loaders: List<ClassLoader>): Boolean {
+        val utils = loaders.mapNotNull { loader ->
+            runCatching { Class.forName(PLUGIN_UTILS_CLASS, false, loader) }.getOrNull()
+        }.firstOrNull()
+        if (utils == null) {
+            Log.w(TAG, "plugin ${PLUGIN_UTILS_CLASS} not resolvable, retrying later")
+            return false
+        }
+
+        var installed = 0
+        runCatching {
+            hook(utils.getMethod("isInnerScreenSupportFsAod")).intercept { chain ->
+                refreshEnabledIfStale()
+                if (enabled) true else chain.proceed()
             }
-        } catch (t: Throwable) {
-            Log.e(TAG, "onPackageLoaded failed", t)
+            installed++
+        }.onFailure { Log.w(TAG, "hook isInnerScreenSupportFsAod failed", it) }
+        runCatching {
+            hook(utils.getMethod("isCurrentScreenSupportFsAod", Context::class.java)).intercept {
+                chain ->
+                refreshEnabledIfStale()
+                if (enabled) true else chain.proceed()
+            }
+            installed++
+        }.onFailure { Log.w(TAG, "hook isCurrentScreenSupportFsAod failed", it) }
+        Log.i(TAG, "plugin hooks installed=$installed enabled=$enabled")
+        return installed > 0
+    }
+
+    /**
+     * `MiuiDozeService#onDreamingStarted` fires at every dream start, before the AOD
+     * init runnable runs `DozeHost#prepareAodViewAndShow`. Use it to grab the plugin
+     * classloader from the plugin instance and install the plugin-side hooks in time.
+     */
+    private fun hookDozeServiceObserver() {
+        runCatching {
+            val clazz = Class.forName(DOZE_SERVICE_CLASS, false, pendingLoaders.first())
+            // DreamService#onDreamingStarted() takes no arguments here; the ViewGroup
+            // overload only exists on the plugin interface.
+            val method = clazz.getMethod(DOZE_SERVICE_METHOD)
+            hook(method).intercept { chain ->
+                ensurePluginHooks(chain.thisObject)
+                chain.proceed()
+            }
+            Log.i(TAG, "doze service observer installed")
+        }.onFailure { Log.w(TAG, "doze service observer failed", it) }
+    }
+
+    private fun ensurePluginHooks(dozeService: Any?) {
+        if (pluginHooksInstalled || dozeService == null) return
+        val pluginLoader = runCatching {
+            val field = dozeService.javaClass.getDeclaredField("mDozePlugin")
+            field.isAccessible = true
+            (field.get(dozeService))?.javaClass?.classLoader
+        }.getOrNull()
+        val loaders = (listOfNotNull(pluginLoader) + pendingLoaders).distinct()
+        pluginHooksInstalled = hookPluginGates(loaders)
+        if (pluginHooksInstalled) {
+            Log.i(TAG, "plugin hooks installed via doze service loader")
         }
     }
 
@@ -67,7 +147,18 @@ class InnerFullAodModule : XposedModule() {
             .onFailure { Log.e(TAG, "isEnabled failed", it) }
         runCatching { ModuleConfig.markHookActive(context) }
             .onFailure { Log.e(TAG, "markHookActive failed", it) }
-        Log.i(TAG, "settings applied enabled=$enabled")
+        Log.i(TAG, "settings applied enabled=$enabled pluginHooks=$pluginHooksInstalled")
+        if (!pluginHooksInstalled) {
+            val extra = buildList {
+                hostContext()?.classLoader?.let { add(it) }
+                pendingLoaders.firstOrNull()?.let { default ->
+                    runCatching { Class.forName(TARGET_CLASS, false, default).classLoader }
+                        .getOrNull()?.let { add(it) }
+                }
+            }.distinct()
+            pluginHooksInstalled = hookPluginGates((pendingLoaders + extra).distinct())
+            Log.i(TAG, "plugin hook retry installed=$pluginHooksInstalled")
+        }
         runCatching { registerRefreshReceiver(context) }
             .onFailure { Log.w(TAG, "refresh receiver unavailable, falling back to polling", it) }
     }
@@ -108,6 +199,9 @@ class InnerFullAodModule : XposedModule() {
         const val TARGET_PACKAGE = "com.android.systemui"
         const val TARGET_CLASS = "com.android.keyguard.injector.DozeServiceHostInjector"
         const val TARGET_METHOD = "isCurrentScreenFullAodEnabled"
+        const val DOZE_SERVICE_CLASS = "com.android.keyguard.doze.MiuiDozeService"
+        const val DOZE_SERVICE_METHOD = "onDreamingStarted"
+        const val PLUGIN_UTILS_CLASS = "com.miui.aod.Utils"
         const val ACTION_REFRESH = "com.redstar.xiaomi.fold.allaod.ACTION_REFRESH"
         const val REFRESH_TTL_MS = 3000L
 
