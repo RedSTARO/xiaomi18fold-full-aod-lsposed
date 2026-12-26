@@ -1,4 +1,4 @@
 <resources>
     <string name="app_name">内屏全屏 AOD</string>
-    <string name="module_description">为小米18 Fold 内屏开启全屏 AOD 支持（hook DozeServiceHostInjector.isCurrentScreenFullAodEnabled）</string>
+    <string name="module_description">让小米 18 Fold 的内屏跟随系统全屏息屏样式，支持始终显示和智能显示。</string>
 </resources>

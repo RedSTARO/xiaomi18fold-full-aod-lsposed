@@ -1,112 +1,126 @@
 package com.redstar.xiaomi.fold.allaod.ui
 
-import android.os.Build
+import android.content.Intent
 import android.os.Bundle
-import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
+import androidx.core.net.toUri
+import androidx.core.view.WindowCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.redstar.xiaomi.fold.allaod.ModuleConfig
-import top.yukonga.miuix.kmp.basic.Button
-import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.Scaffold
-import top.yukonga.miuix.kmp.basic.SmallTitle
-import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TopAppBar
-import top.yukonga.miuix.kmp.preference.SwitchPreference
-import top.yukonga.miuix.kmp.theme.ColorSchemeMode
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.theme.ThemeController
+import top.yukonga.miuix.kmp.theme.darkColorScheme
+import top.yukonga.miuix.kmp.theme.lightColorScheme
 
-/**
- * Module control UI built with the Miuix (MIUIx Compose) component library,
- * following the HyperOS design language.
- */
 class MainActivity : ComponentActivity() {
+    private val model: DashboardViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val activity = this
+        enableEdgeToEdge()
         setContent {
-            val controller = remember { ThemeController(ColorSchemeMode.System) }
-            var enabled by remember { mutableStateOf(ModuleConfig.isEnabled(this)) }
-            var hookActive by remember { mutableStateOf(ModuleConfig.isHookActive(this)) }
-            var refreshTick by remember { mutableIntStateOf(0) }
-
-            val fullAodOn = remember(refreshTick) { ModuleConfig.secureInt(this, "full_screen_aod_on", -1) }
-            val fullAodSupport = remember(refreshTick) { ModuleConfig.secureInt(this, "full_screen_aod_support", -1) }
-            val dozeAlwaysOn = remember(refreshTick) { ModuleConfig.secureInt(this, "doze_always_on", -1) }
-            val userFold = remember(refreshTick) { Settings.Global.getInt(contentResolver, "user_fold", -99) }
-
-            MiuixTheme(controller = controller) {
-                Scaffold(topBar = { TopAppBar(title = "内屏全屏 AOD") }) { contentPadding ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(contentPadding)
-                            .padding(horizontal = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Card {
-                            SwitchPreference(
-                                checked = enabled,
-                                onCheckedChange = { value ->
-                                    enabled = value
-                                    ModuleConfig.setEnabled(activity, value)
-                                    ModuleConfig.notifyRefresh(activity)
-                                    hookActive = ModuleConfig.isHookActive(activity)
-                                },
-                                title = "启用内屏全屏 AOD",
-                                summary = "Hook DozeServiceHostInjector#isCurrentScreenFullAodEnabled 强制返回 true；重启 SystemUI 或重新解锁后生效",
-                            )
-                        }
-
-                        SmallTitle(text = "状态")
-                        Card {
-                            Text(text = "Hook 注入：${if (hookActive) "是" else "否"}")
-                            Text(text = "full_screen_aod_on=$fullAodOn  full_screen_aod_support=$fullAodSupport")
-                            Text(text = "doze_always_on=$dozeAlwaysOn  user_fold=$userFold")
-                            Text(text = "设备：${Build.MANUFACTURER} ${Build.MODEL}  ${Build.DISPLAY}")
-                            Text(text = "作用域：com.android.systemui")
-                        }
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = {
-                                    runCatching {
-                                        Runtime.getRuntime()
-                                            .exec(arrayOf("su", "-c", "killall com.android.systemui"))
-                                            .waitFor()
-                                    }
-                                    hookActive = ModuleConfig.isHookActive(activity)
-                                },
-                            ) {
-                                Text(text = "重启 SystemUI")
-                            }
-                            Button(
-                                onClick = {
-                                    refreshTick++
-                                    hookActive = ModuleConfig.isHookActive(activity)
-                                    enabled = ModuleConfig.isEnabled(activity)
-                                },
-                            ) {
-                                Text(text = "刷新")
-                            }
-                        }
-                    }
+            val dark = when (model.appearance) {
+                Appearance.SYSTEM -> isSystemInDarkTheme()
+                Appearance.LIGHT -> false
+                Appearance.DARK -> true
+            }
+            val view = LocalView.current
+            SideEffect {
+                WindowCompat.getInsetsController(window, view).apply {
+                    isAppearanceLightStatusBars = !dark
+                    isAppearanceLightNavigationBars = !dark
                 }
             }
+            val colors = remember(dark) {
+                if (dark) darkColorScheme(
+                    onBackgroundVariant = Color(0xFFA5ABBD),
+                    onSurfaceVariantSummary = Color(0xFFA8A8AD),
+                    onSurfaceVariantActions = Color(0xFF99999F),
+                ) else lightColorScheme(
+                    onBackgroundVariant = Color(0xFF646C80),
+                    onSurfaceVariantSummary = Color(0xFF676972),
+                    onSurfaceVariantActions = Color(0xFF737680),
+                )
+            }
+            MiuixTheme(colors = colors) { ModuleApp() }
         }
+    }
+
+    @Composable
+    private fun ModuleApp() {
+        var sheet by rememberSaveable { mutableStateOf<Panel?>(null) }
+        var confirm by rememberSaveable { mutableStateOf(false) }
+        val messages = remember { SnackbarHostState() }
+        val coroutineScope = rememberCoroutineScope()
+        LifecycleResumeEffect(Unit) {
+            model.refresh()
+            onPauseOrDispose { }
+        }
+        LaunchedEffect(messages) {
+            model.messages.collectLatest { messages.showSnackbar(it) }
+        }
+        fun open(intent: Intent) {
+            sheet = null
+            try {
+                startActivity(intent)
+            } catch (_: android.content.ActivityNotFoundException) {
+                coroutineScope.launch { messages.showSnackbar("未找到可以打开此页面的应用") }
+            } catch (_: SecurityException) {
+                coroutineScope.launch { messages.showSnackbar("系统不允许打开此页面") }
+            }
+        }
+        fun openAod() = open(Intent("com.miui.aod.Setting").setPackage(ModuleConfig.AOD_SETTINGS))
+
+        Dashboard(
+            state = model.dashboard,
+            appearance = model.appearance,
+            refreshing = model.refreshing,
+            restarting = model.restarting,
+            saving = model.saving,
+            messages = messages,
+            onRefresh = { model.refresh(manual = true) },
+            onEnabled = model::setEnabled,
+            onLauncher = model::setLauncherVisible,
+            onAppearance = model::selectAppearance,
+            onShow = { sheet = it },
+            onOpenAod = ::openAod,
+            onRestart = { confirm = true },
+        )
+        ModuleSheets(
+            panel = sheet,
+            state = model.dashboard,
+            onDismiss = { sheet = null },
+            onOpenAod = ::openAod,
+            onOpenProject = { path -> open(Intent(Intent.ACTION_VIEW, (PROJECT + path).toUri())) },
+        )
+        RestartDialog(
+            show = confirm,
+            onDismiss = { confirm = false },
+            onConfirm = {
+                confirm = false
+                model.restartSystemUi()
+            },
+        )
+    }
+
+    private companion object {
+        const val PROJECT = "https://github.com/RedSTARO/xiaomi18fold-full-aod-lsposed"
     }
 }

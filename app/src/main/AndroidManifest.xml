@@ -1,21 +1,55 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <permission
+        android:name="com.redstar.xiaomi.fold.allaod.permission.REFRESH"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.redstar.xiaomi.fold.allaod.permission.REFRESH" />
+
+    <queries>
+        <package android:name="com.android.systemui" />
+        <package android:name="com.miui.aod" />
+        <package android:name="com.redstar.lsposed" />
+    </queries>
+
     <application
         android:allowBackup="false"
+        android:description="@string/module_description"
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.DeviceDefault.DayNight">
+        android:theme="@style/Theme.InnerFullAod">
 
         <activity
             android:name=".ui.MainActivity"
-            android:exported="true"
-            android:label="@string/app_name">
+            android:exported="true">
+            <meta-data android:name="com.redstar.lsposed.API" android:value="1" />
+            <meta-data android:name="com.redstar.lsposed.SUMMARY" android:value="内屏全屏息屏显示" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="de.robv.android.xposed.category.MODULE_SETTINGS" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="com.redstar.lsposed.action.MODULE_SETTINGS" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <activity-alias
+            android:name="${applicationId}.RedStarLauncher"
+            android:targetActivity=".ui.MainActivity"
+            android:enabled="true"
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
+
+        <provider
+            android:name=".SettingsProvider"
+            android:authorities="${applicationId}.redstar.settings"
+            android:exported="true" />
 
         <provider
             android:name=".ModuleContentProvider"
